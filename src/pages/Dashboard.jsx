@@ -204,38 +204,46 @@ function Tiles({ now, before }) {
 
 function GeneratedVsInvoiced({ funnel }) {
   if (!funnel.generated) return null;
-  const invoiced = Math.min(funnel.invoiced, funnel.generated);
-  const gap = Math.max(funnel.generated - funnel.invoiced, 0);
-  const share = funnel.invoiced / funnel.generated;
+  const g = funnel.generated;
+  const invoiced = Math.min(funnel.invoiced, g);
+  const pending = Math.min(funnel.pending ?? 0, g - invoiced);
+  const lost = Math.min(funnel.lost ?? 0, g - invoiced - pending);
+  const gap = g - invoiced - pending - lost;
+  const parts = [
+    { key: 'invoiced', label: 'Invoiced', value: invoiced, bar: 'bg-success', text: 'text-success-foreground', note: `customers · ${count(funnel.invoices)} invoices · ${aed(funnel.revenue)}` },
+    { key: 'pending', label: 'Pending', value: pending, bar: 'bg-warning', text: 'text-warning-foreground', note: 'qualified, invoice not yet raised' },
+    { key: 'lost', label: 'Lost', value: lost, bar: 'bg-foreground/35', text: '', note: 'logged with a reason' },
+    { key: 'gap', label: 'No record', value: gap, bar: 'bg-destructive/15', text: 'text-destructive-foreground', note: 'leads to ask the sales team about' },
+  ];
   return (
-    <Section title="Leads vs invoiced" description="Leads as Meta counts them. Invoiced counts each customer once.">
-      <div className="grid gap-6 md:grid-cols-3">
+    <Section title="Leads vs invoiced" description="Leads as Meta counts them, against what AVM has on record. Invoiced counts each customer once.">
+      <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-5">
         <div>
           <p className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Leads from the ads</p>
-          <p className="num font-display text-5xl leading-tight">{count(funnel.generated)}</p>
+          <p className="num font-display text-5xl leading-tight">{count(g)}</p>
           <p className="text-sm text-muted-foreground">
             {count(funnel.chats)} WhatsApp chats · {count(funnel.forms)} lead forms
           </p>
         </div>
-        <div>
-          <p className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Invoiced</p>
-          <p className="num font-display text-5xl leading-tight text-success-foreground">{count(funnel.invoiced)}</p>
-          <p className="text-sm text-muted-foreground">
-            customers · {count(funnel.invoices)} invoices · {aed(funnel.revenue)}
-          </p>
-        </div>
-        <div>
-          <p className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">No invoice yet</p>
-          <p className="num font-display text-5xl leading-tight text-destructive-foreground">{count(gap)}</p>
-          <p className="text-sm text-muted-foreground">leads to ask the sales team about</p>
-        </div>
+        {parts.map((p) => (
+          <div key={p.key}>
+            <p className="flex items-center gap-1.5 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+              <span className={cn('size-2 rounded-full', p.bar)} /> {p.label}
+            </p>
+            <p className={cn('num font-display text-5xl leading-tight', p.text)}>{count(p.value)}</p>
+            <p className="text-sm text-muted-foreground">{p.note}</p>
+          </div>
+        ))}
       </div>
       <div className="mt-6">
-        <div className="flex h-3 overflow-hidden rounded-full bg-destructive/15" title={`${pct(share)} of leads invoiced`}>
-          <div className="h-3 rounded-full bg-success" style={{ width: `${(invoiced / funnel.generated) * 100}%` }} />
+        <div className="flex h-3 overflow-hidden rounded-full bg-destructive/15">
+          {parts.slice(0, 3).map((p) =>
+            p.value > 0 ? <div key={p.key} className={cn('h-3', p.bar)} style={{ width: `${(p.value / g) * 100}%` }} title={`${p.label}: ${p.value}`} /> : null,
+          )}
         </div>
         <p className="num mt-2 text-sm text-muted-foreground">
-          <span className="font-semibold text-foreground">{pct(share)}</span> of leads were invoiced
+          <span className="font-semibold text-foreground">{pct(invoiced / g)}</span> of leads were invoiced ·{' '}
+          <span className="font-semibold text-foreground">{pct((invoiced + pending + lost) / g)}</span> are on record
         </p>
       </div>
     </Section>

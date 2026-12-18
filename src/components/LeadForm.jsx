@@ -1,3 +1,4 @@
+import { leadName } from '../../shared/constants.js';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -145,7 +146,7 @@ function RepeatNotice({ matches, onContinue }) {
       <AlertTitle>This number was logged before</AlertTitle>
       <AlertDescription>
         <div className="mt-1 flex flex-wrap items-center gap-2 text-foreground">
-          <span className="font-medium">{first.customer_name}</span>
+          <span className="font-medium">{leadName(first)}</span>
           <span className="text-muted-foreground">
             {first.service} · {shortDate(first.created_at)}
             {first.status === 'Won' && ` · ${aed(first.amount)}`}

@@ -1,3 +1,4 @@
+import { leadName } from '../../shared/constants.js';
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ChevronRightIcon, ListIcon, PlusIcon, SearchIcon, Table2Icon, UsersRoundIcon } from 'lucide-react';
@@ -15,7 +16,12 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/in
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { cn } from '@/lib/utils';
 
-const FILTERS = ['All', 'New', 'Quoted', 'Won', 'Lost', 'Follow up'];
+const FILTERS = ['All', 'New', 'Quoted', 'Won', 'Follow up'];
+// Two lists, like AVM's sheet: qualified leads, and lost leads in their own tab.
+const TABS = [
+  { value: 'qualified', label: 'Qualified leads' },
+  { value: 'lost', label: 'Lost leads' },
+];
 
 function initials(name) {
   return name
@@ -32,17 +38,18 @@ const tint = (name) => TINTS[[...name].reduce((s, c) => s + c.charCodeAt(0), 0) 
 
 export function LeadRow({ lead, followupDays }) {
   const waiting = isWaiting(lead, followupDays);
+  const name = leadName(lead);
   return (
     <Link
       to={`/leads/${lead.id}`}
       className={cn('group flex items-center gap-3 px-4 py-3.5 transition-colors hover:bg-muted/50 md:gap-4 md:px-5', lead.duplicate && 'opacity-55')}
     >
-      <span className={cn('grid size-10 shrink-0 place-items-center rounded-full text-sm font-bold', tint(lead.customer_name))}>
-        {initials(lead.customer_name)}
+      <span className={cn('grid size-10 shrink-0 place-items-center rounded-full text-sm font-bold', tint(name))}>
+        {initials(name.replace(/^\+/, '#'))}
       </span>
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
-          <p className="truncate font-semibold">{lead.customer_name}</p>
+          <p className="truncate font-semibold">{name}</p>
           {waiting && (
             <Badge variant="warning-light" radius="full" size="sm">
               Follow up
@@ -55,7 +62,7 @@ export function LeadRow({ lead, followupDays }) {
           )}
         </div>
         <p className="truncate text-sm text-muted-foreground">
-          {[lead.business_name, lead.service].filter(Boolean).join(' · ')}
+          {[lead.business_name, lead.service, lead.status === 'Lost' && lead.lost_reason].filter(Boolean).join(' · ')}
         </p>
       </div>
       <div className="hidden w-32 text-right md:block">
@@ -78,7 +85,9 @@ export default function Leads() {
   const { role, options } = useSession();
   const followupDays = options.followupDays;
   const [params, setParams] = useSearchParams();
-  const filter = params.get('filter') ?? 'All';
+  const tab = params.get('tab') === 'lost' ? 'lost' : 'qualified';
+  const lostTab = tab === 'lost';
+  const filter = lostTab ? 'All' : params.get('filter') ?? 'All';
   const [search, setSearch] = useState(params.get('q') ?? '');
   const [state, setState] = useState({ loading: true, leads: [], hasMore: false, error: '', totals: null });
   const [view, setViewState] = useState(() => storage.get('avm:leads-view') ?? 'table');
@@ -119,6 +128,11 @@ export default function Leads() {
     const query = new URLSearchParams(extra);
     const q = params.get('q');
     if (q) query.set('q', q);
+    if (lostTab) {
+      query.set('status', 'Lost');
+      return query;
+    }
+    query.set('lost', '0');
     if (filter === 'Follow up') {
       query.set('followup', '1');
       query.set('days', String(followupDays));
@@ -141,6 +155,13 @@ export default function Leads() {
     load(0);
   }, [params.toString()]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  function pickTab(t) {
+    const next = new URLSearchParams();
+    if (params.get('q')) next.set('q', params.get('q'));
+    if (t === 'lost') next.set('tab', 'lost');
+    setParams(next, { replace: true });
+  }
+
   function pickFilter(f) {
     const next = new URLSearchParams(params);
     if (!f || f === 'All') next.delete('filter');
@@ -156,7 +177,7 @@ export default function Leads() {
       <PageHeader
         eyebrow="Pipeline"
         title="Leads"
-        description="Newest first. Type straight into the table, or open a lead for more."
+        description={lostTab ? 'Leads that did not convert, with the reason. A number and a reason is enough.' : 'Newest first. Type straight into the table, or open a lead for more.'}
         action={
           <div className="flex items-center gap-2">
             <ToggleGroup value={[view]} onValueChange={(v) => v[0] && setView(v[0])} spacing={0} variant="outline" className="hidden md:flex" aria-label="View">
@@ -183,6 +204,24 @@ export default function Leads() {
           </InputGroupAddon>
           <InputGroupInput type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search business, customer or number" aria-label="Search leads" className="text-base md:text-sm" />
         </InputGroup>
+        <div className="flex gap-1 border-b" role="tablist" aria-label="Lead lists">
+          {TABS.map((t) => (
+            <button
+              key={t.value}
+              type="button"
+              role="tab"
+              aria-selected={tab === t.value}
+              onClick={() => pickTab(t.value)}
+              className={cn(
+                '-mb-px border-b-2 px-3 py-2 text-sm font-semibold transition-colors',
+                tab === t.value ? 'border-foreground text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground',
+              )}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+        {!lostTab && (
         <div className="-mx-4 overflow-x-auto px-4 pb-1 md:mx-0 md:px-0">
           <ToggleGroup value={[filter]} onValueChange={(v) => pickFilter(v[0])} spacing={2} aria-label="Filter leads">
             {FILTERS.map((f) => (
@@ -197,9 +236,30 @@ export default function Leads() {
             ))}
           </ToggleGroup>
         </div>
+        )}
       </div>
 
-      {state.totals && state.totals.leads > 0 && (
+      {lostTab && state.totals && state.totals.leads > 0 && (
+        <div className="mb-4 grid grid-cols-2 divide-x rounded-xl border bg-card md:grid-cols-3">
+          <div className="px-4 py-3">
+            <p className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Lost leads</p>
+            <p className="num font-display text-2xl text-destructive-foreground md:text-3xl">{count(state.totals.lost)}</p>
+            <p className="text-xs text-muted-foreground">{params.get('q') ? 'Matching this search' : 'All time'}</p>
+          </div>
+          <div className="px-4 py-3">
+            <p className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Different numbers</p>
+            <p className="num font-display text-2xl md:text-3xl">{count(state.totals.unique_leads)}</p>
+            <p className="text-xs text-muted-foreground">Same customer counted once</p>
+          </div>
+          <div className="hidden px-4 py-3 md:block">
+            <p className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Quoted value lost</p>
+            <p className="num font-display text-2xl md:text-3xl">{aed(state.totals.lost_value)}</p>
+            <p className="text-xs text-muted-foreground">Where a price was given</p>
+          </div>
+        </div>
+      )}
+
+      {!lostTab && state.totals && state.totals.leads > 0 && (
         <div className="mb-4 grid grid-cols-2 divide-x rounded-xl border bg-card md:grid-cols-4 [&>*:nth-child(3)]:border-t md:[&>*:nth-child(3)]:border-t-0 [&>*:nth-child(4)]:border-t md:[&>*:nth-child(4)]:border-t-0">
           <div className="px-4 py-3">
             <p className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Business won</p>
@@ -209,7 +269,7 @@ export default function Leads() {
           <div className="px-4 py-3">
             <p className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Still in play</p>
             <p className="num font-display text-2xl md:text-3xl">{aed(state.totals.open_value)}</p>
-            <p className="text-xs text-muted-foreground">New and quoted ticket value</p>
+            <p className="text-xs text-muted-foreground">{count(state.totals.open)} pending · ticket value</p>
           </div>
           <div className="px-4 py-3">
             <p className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">Unique leads</p>
@@ -229,6 +289,8 @@ export default function Leads() {
       {!state.loading && view === 'table' && (
         <div className="hidden md:block">
           <LeadTable
+            key={tab}
+            mode={tab}
             leads={state.leads}
             onCreated={created}
             onUpdated={updated}
@@ -250,10 +312,10 @@ export default function Leads() {
                 <EmptyMedia variant="icon">
                   <UsersRoundIcon />
                 </EmptyMedia>
-                <EmptyTitle className="font-display text-2xl font-normal">{filtered ? 'No leads match' : 'No leads yet'}</EmptyTitle>
-                <EmptyDescription>{filtered ? 'Try another search or filter.' : 'Log the first WhatsApp enquiry to get started.'}</EmptyDescription>
+                <EmptyTitle className="font-display text-2xl font-normal">{filtered ? 'No leads match' : lostTab ? 'No lost leads logged' : 'No leads yet'}</EmptyTitle>
+                <EmptyDescription>{filtered ? 'Try another search or filter.' : lostTab ? 'Add each lead that did not convert, with the reason.' : 'Log the first WhatsApp enquiry to get started.'}</EmptyDescription>
               </EmptyHeader>
-              {!filtered && (
+              {!filtered && !lostTab && (
                 <EmptyContent>
                   <Button className="h-10 rounded-xl" nativeButton={false} render={<Link to={logPath} />}>
                     <PlusIcon data-icon="inline-start" /> Log a lead

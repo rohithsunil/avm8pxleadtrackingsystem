@@ -1,6 +1,6 @@
 import { HttpError, json, readJson } from './http.js';
 import { clearCookie, getRole, login, requireRole, sessionCookie } from './auth.js';
-import { createLead, findByPhone, getLead, listLeads, updateLead } from './leads.js';
+import { createLead, findByPhone, getLead, importLeads, listLeads, updateLead } from './leads.js';
 import { createCampaign, getOptions, updateCampaign, updateSettings } from './settings.js';
 import { dashboard } from './dashboard.js';
 import { getWeek, saveWeek } from './adstats.js';
@@ -25,6 +25,7 @@ const routes = [
 
   ['GET', '/leads', BOTH, async (req, { url }) => json(await listLeads(url.searchParams))],
   ['GET', '/leads/check-phone', BOTH, async (req, { url }) => json(await findByPhone(url.searchParams.get('phone')))],
+  ['POST', '/leads/import', AGENCY, async (req) => json(await importLeads(await readJson(req)))],
   ['POST', '/leads', BOTH, async (req) => json(await createLead(await readJson(req)), 201)],
   ['GET', '/leads/:id', BOTH, async (req, { id }) => json(await getLead(id))],
   ['PATCH', '/leads/:id', BOTH, async (req, { id }) => json(await updateLead(id, await readJson(req)))],

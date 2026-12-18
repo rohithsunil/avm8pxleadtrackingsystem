@@ -28,7 +28,8 @@ function daysBetween(from, to) {
 const ratio = (a, b) => (b > 0 ? a / b : null);
 
 // One customer = one business name, ignoring case and spacing.
-const NAME_KEY = `lower(regexp_replace(trim(l.customer_name), '\\s+', ' ', 'g'))`;
+// Lost leads logged with only a number count by their number.
+const NAME_KEY = `COALESCE(NULLIF(lower(regexp_replace(trim(l.customer_name), '\\s+', ' ', 'g')), ''), l.phone)`;
 
 // Each Meta report that overlaps [$1, $2], with f = the share of its days inside.
 const REPORTS_IN_RANGE = `
@@ -52,6 +53,8 @@ async function leadTotals(from, to, all, followupDays) {
             count(DISTINCT ${NAME_KEY}) FILTER (WHERE l.status = 'Won') AS won_unique,
             count(DISTINCT ${NAME_KEY}) FILTER (WHERE l.quoted_at IS NOT NULL) AS quoted_unique,
             count(*) FILTER (WHERE l.status = 'Won') AS sales,
+            count(*) FILTER (WHERE l.status IN ('New', 'Quoted')) AS pending,
+            count(*) FILTER (WHERE l.status = 'Lost') AS lost,
             COALESCE(sum(l.amount) FILTER (WHERE l.status = 'Won'), 0) AS revenue,
             count(*) FILTER (WHERE l.quoted_at IS NOT NULL) AS quoted,
             count(*) FILTER (WHERE l.status = 'Lost' AND l.lost_reason = $3) AS junk,
@@ -108,6 +111,10 @@ function headline(ad, leads) {
     uniqueLeads: leads.unique_leads,
     sales: leads.sales,
     invoicedCustomers: leads.won_unique,
+    pending: leads.pending,
+    lost: leads.lost,
+    // Leads Meta counted that AVM has no record of: not invoiced, pending or lost.
+    unaccounted: Math.max(ad.conversations - leads.won_unique - leads.pending - leads.lost, 0),
     revenue: leads.revenue,
     roas: ratio(leads.revenue, ad.spend),
     // Cost per lead the ads generated (Meta's count), falling back to logged leads.
@@ -130,12 +137,18 @@ export function diagnose({ ad, leads, prevAd, prevLeads, reasons, t }) {
   }
   // The WhatsApp number is only used for the ads, so every invoice is an ad
   // lead. Leads = what Meta counts; the gap is leads with no invoice.
-  const invoiced = ratio(leads.won_unique, ad.conversations);
-  if (invoiced !== null && invoiced < t.logging_min) {
-    const missing = Math.max(ad.conversations - leads.won_unique, 0);
+  // Leads on record: invoiced customers, pending invoices and lost leads.
+  const accounted = leads.won_unique + leads.pending + leads.lost;
+  const recorded = ratio(accounted, ad.conversations);
+  if (recorded !== null && recorded < t.logging_min) {
+    const missing = Math.max(ad.conversations - accounted, 0);
+    const parts = [`invoiced ${leads.won_unique} (${leads.sales} invoice${leads.sales === 1 ? '' : 's'})`];
+    if (leads.pending) parts.push(`has ${leads.pending} pending`);
+    if (leads.lost) parts.push(`logged ${leads.lost} as lost`);
+    const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0];
     return {
       level: 'critical', check: 'logging',
-      text: `The ads brought ${ad.conversations} leads and AVM invoiced ${leads.won_unique} of them (${leads.sales} invoice${leads.sales === 1 ? '' : 's'}). Ask the sales team what happened to the other ${missing}.`,
+      text: `The ads brought ${ad.conversations} leads. AVM ${list}. Ask the sales team what happened to the other ${missing}.`,
       missing,
     };
   }
@@ -273,6 +286,8 @@ export async function periodReport(from, to, all = false) {
       chats: ad.chats,
       forms: ad.forms,
       onRecord: adLeads.unique_leads,
+      pending: adLeads.pending,
+      lost: adLeads.lost,
       quoted: adLeads.quoted_unique,
       invoiced: adLeads.won_unique,
       invoices: adLeads.sales,

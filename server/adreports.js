@@ -66,7 +66,8 @@ export async function importCsv(body) {
     const budgetType = col(r, 'Ad set budget type').toLowerCase();
     reports.push({
       name, start, end, spend, impressions,
-      reach: header.includes('Reach') ? Math.round(num(col(r, 'Reach')) ?? 0) : null,
+      // A blank reach stays unknown (it can't be split or subtracted like spend).
+      reach: num(col(r, 'Reach')) === null ? null : Math.round(num(col(r, 'Reach'))),
       results: Math.round(num(col(r, 'Results')) ?? 0),
       kind, label: KIND_LABEL[kind],
       dailyBudget: budgetType === 'daily' ? num(col(r, 'Ad set budget')) : null,

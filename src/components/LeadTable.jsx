@@ -6,6 +6,7 @@ import { api, storage } from '@/lib/api.js';
 import { phoneDisplay, shortDate } from '@/lib/format.js';
 import { adValue, CHANNEL_DOT, fromAdValue } from '@/lib/leadFields.js';
 import { useSession } from '@/session.jsx';
+import { guessLostReason } from '../../shared/constants.js';
 import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -27,10 +28,10 @@ const STATUS_TEXT = {
   Lost: 'text-destructive-foreground',
 };
 
-function useColumns() {
+function useColumns(mode) {
   const { options } = useSession();
   return useMemo(
-    () => [
+    () => (mode === 'lost' ? lostColumns(options) : [
       // Naming: `customer_name` holds who ordered (usually a business), shown as
       // "Business name"; `business_name` holds the contact person, shown last.
       { key: 'customer_name', label: 'Business name', width: 240, type: 'text', required: true, placeholder: 'Business or person', sticky: true },
@@ -48,9 +49,28 @@ function useColumns() {
       },
       { key: 'note', label: 'Note', width: 220, type: 'text', placeholder: 'Quantity, deadline…' },
       { key: 'business_name', label: 'Customer name', width: 240, type: 'text', placeholder: 'Contact person (optional)' },
-    ],
-    [options],
+    ]),
+    [options, mode],
   );
+}
+
+// Lost leads: often just a number and why it didn't convert.
+function lostColumns(options) {
+  return [
+    { key: 'phone', label: 'Number', width: 160, type: 'text', required: true, placeholder: '050 123 4567', inputMode: 'tel', sticky: true },
+    {
+      key: 'lost_reason', label: 'Reason', width: 200, type: 'select', required: true, blank: 'Choose…',
+      options: options.lostReasons.map((s) => ({ value: s, label: s })),
+    },
+    { key: 'note', label: 'Details', width: 220, type: 'text', placeholder: 'In their words' },
+    { key: 'customer_name', label: 'Business name', width: 220, type: 'text', placeholder: 'If known' },
+    { key: 'service', label: 'Service', width: 170, type: 'text', placeholder: 'If known', list: 'table-service-suggestions' },
+    { key: 'amount', label: 'Ticket value (AED)', width: 150, type: 'money', placeholder: 'If quoted' },
+    { key: 'status', label: 'Status', width: 110, type: 'select', options: options.statuses.map((s) => ({ value: s, label: s })) },
+    options.staff.length
+      ? { key: 'handled_by', label: 'Handled by', width: 140, type: 'select', required: true, blank: 'Choose…', options: options.staff.map((s) => ({ value: s, label: s })) }
+      : { key: 'handled_by', label: 'Handled by', width: 140, type: 'text', required: true, placeholder: 'Name' },
+  ];
 }
 
 // ---- row <-> API ----
@@ -88,7 +108,7 @@ function errorsFor(fields = {}) {
 }
 
 let draftSeq = 0;
-function blankDraft(options) {
+function blankDraft(options, mode) {
   return {
     _key: `d${++draftSeq}`,
     customer_name: '', business_name: '', phone: '', service: '',
@@ -96,7 +116,7 @@ function blankDraft(options) {
     // Not shown in the table: every lead counts as from the ads, and Claude
     // links a campaign when it spots that ad's pre-filled message.
     ad: 'ad',
-    status: 'New', amount: '', lost_reason: '',
+    status: mode === 'lost' ? 'Lost' : 'New', amount: '', lost_reason: '',
     handled_by: storage.get(HANDLER_KEY) ?? '',
     note: '',
   };
@@ -119,6 +139,12 @@ function parsePaste(text, startIndex, columns, options, template) {
         const match = col.options.find((o) => o.label.toLowerCase() === value.toLowerCase() || o.value.toLowerCase() === value.toLowerCase());
         if (match) row[col.key] = match.value;
         else if (col.key === 'handled_by') row.handled_by = value;
+        else if (col.key === 'lost_reason') {
+          // Free-typed reasons from AVM's sheet ("no rply", "price"): pick the
+          // closest reason and keep their words in the note.
+          row.lost_reason = guessLostReason(value);
+          if (row.lost_reason === 'Other' || !row.note) row.note = row.note || value;
+        }
       } else if (col.type === 'money') {
         row.amount = value.replace(/[^\d.]/g, '');
       } else {
@@ -245,10 +271,10 @@ function PasteBar({ onFill }) {
 
 // ---- table ----
 
-export default function LeadTable({ leads, onCreated, onUpdated, followupDays, hasMore, onLoadMore }) {
+export default function LeadTable({ mode = 'qualified', leads, onCreated, onUpdated, followupDays, hasMore, onLoadMore }) {
   const { options } = useSession();
-  const columns = useColumns();
-  const [drafts, setDrafts] = useState(() => [blankDraft(options)]);
+  const columns = useColumns(mode);
+  const [drafts, setDrafts] = useState(() => [blankDraft(options, mode)]);
   const [draftState, setDraftState] = useState({}); // _key -> { saving, errors }
   const [rows, setRows] = useState(() => leads.map(toRow));
   const [rowState, setRowState] = useState({}); // id -> { saving, saved, errors }
@@ -318,7 +344,7 @@ export default function LeadTable({ leads, onCreated, onUpdated, followupDays, h
       setDrafts((ds) => {
         const rest = ds.filter((d) => d._key !== key);
         // Keep one blank row ready, carrying over channel / ad / who is logging.
-        return rest.some(isBlank) ? rest : [{ ...blankDraft(options), channel: draft.channel }, ...rest];
+        return rest.some(isBlank) ? rest : [{ ...blankDraft(options, mode), channel: draft.channel }, ...rest];
       });
       setDraftState((s) => ({ ...s, [key]: undefined }));
       focusCell(0, 0);
@@ -343,7 +369,7 @@ export default function LeadTable({ leads, onCreated, onUpdated, followupDays, h
     if (!text.includes('\t') && !text.trim().includes('\n')) return; // a plain single value: normal paste
     e.preventDefault();
     const target = drafts.find((d) => d._key === draftKey);
-    const template = { ...blankDraft(options), channel: target.channel, handled_by: target.handled_by };
+    const template = { ...blankDraft(options, mode), channel: target.channel, handled_by: target.handled_by };
     const pasted = parsePaste(text, colIndex, columns, options, template);
     setDrafts((ds) => {
       const i = ds.findIndex((d) => d._key === draftKey);
@@ -405,7 +431,7 @@ export default function LeadTable({ leads, onCreated, onUpdated, followupDays, h
 
   return (
     <div className="space-y-3">
-      <PasteBar onFill={fillFromMessage} />
+      {mode !== 'lost' && <PasteBar onFill={fillFromMessage} />}
       <datalist id="table-service-suggestions">
         {options.services.map((s) => (
           <option key={s} value={s} />
@@ -425,7 +451,7 @@ export default function LeadTable({ leads, onCreated, onUpdated, followupDays, h
         </p>
         {draftCount > 1 && (
           <div className="flex items-center gap-2">
-            <Button variant="ghost" size="sm" onClick={() => setDrafts([blankDraft(options)])}>
+            <Button variant="ghost" size="sm" onClick={() => setDrafts([blankDraft(options, mode)])}>
               <XIcon data-icon="inline-start" /> Clear new rows
             </Button>
             <Button size="sm" onClick={saveAllDrafts}>
@@ -507,7 +533,7 @@ export default function LeadTable({ leads, onCreated, onUpdated, followupDays, h
                       ) : st.saved ? (
                         <CheckIcon className="size-3.5 text-success" />
                       ) : (
-                        <Link to={`/leads/${r.id}`} className="grid size-6 place-items-center rounded-md text-muted-foreground opacity-0 group-hover:opacity-100 hover:bg-muted hover:text-foreground focus:opacity-100" aria-label={`Open ${r.customer_name}`}>
+                        <Link to={`/leads/${r.id}`} className="grid size-6 place-items-center rounded-md text-muted-foreground opacity-0 group-hover:opacity-100 hover:bg-muted hover:text-foreground focus:opacity-100" aria-label={`Open ${r.customer_name || r.phone}`}>
                           <ArrowUpRightIcon className="size-3.5" />
                         </Link>
                       )}

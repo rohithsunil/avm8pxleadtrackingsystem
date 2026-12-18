@@ -9,13 +9,13 @@ const LEAD_COLUMNS = `
   l.handled_by, l.note, l.duplicate, l.quoted_at, l.closed_at`;
 
 const baseSchema = z.object({
-  customer_name: z.string().trim().min(1, 'Enter the business name').max(100),
+  customer_name: z.string().trim().max(100).default(''),
   business_name: z.string().trim().max(120).default(''),
   phone: z
     .string()
     .transform(normalizePhone)
     .refine(isValidPhone, 'Enter a valid phone number'),
-  service: z.string().trim().min(1, 'Enter the service').max(60),
+  service: z.string().trim().max(60).default(''),
   channel: z.enum(CHANNELS, { message: 'Pick the channel' }).default('WhatsApp'),
   source: z.enum(SOURCES).default('Ad'),
   campaign_id: z.number().int().positive().nullable().default(null),
@@ -29,6 +29,11 @@ const baseSchema = z.object({
 // Rules that depend on more than one field.
 async function checkRules(lead) {
   const fields = {};
+  // Lost leads often come in with only a number and a reason.
+  if (lead.status !== 'Lost') {
+    if (!lead.customer_name) fields.customer_name = 'Enter the business name';
+    if (!lead.service) fields.service = 'Enter the service';
+  }
   if (lead.status === 'Won' && !(lead.amount > 0)) fields.amount = 'Enter the ticket value for a won lead';
   if (lead.status === 'Lost' && !lead.lost_reason) fields.lost_reason = 'Pick why it was lost';
   if (lead.campaign_id) {
@@ -70,6 +75,8 @@ export async function listLeads(params) {
   }
   const status = params.get('status');
   if (status && STATUSES.includes(status)) where.push(`l.status = $${values.push(status)}`);
+  // The qualified-leads tab leaves lost leads to their own tab.
+  if (params.get('lost') === '0') where.push(`l.status <> 'Lost'`);
   if (params.get('followup') === '1') {
     where.push(`l.status = 'New' AND NOT l.duplicate`);
     where.push(`l.created_at < now() - make_interval(days => $${values.push(Number(params.get('days') ?? 2))})`);
@@ -87,13 +94,16 @@ export async function listLeads(params) {
     ),
     // Totals for everything matching the search/filter, not just this page.
     one(
-      // Unique leads: one per business name (spacing and case ignored), since the
+      // Unique leads: one per business name (spacing and case ignored), or number when unnamed, since the
       // same customer often orders several times.
       `SELECT count(*) FILTER (WHERE NOT l.duplicate) AS leads,
-              count(DISTINCT lower(regexp_replace(trim(l.customer_name), '\\s+', ' ', 'g'))) FILTER (WHERE NOT l.duplicate) AS unique_leads,
+              count(DISTINCT COALESCE(NULLIF(lower(regexp_replace(trim(l.customer_name), '\\s+', ' ', 'g')), ''), l.phone)) FILTER (WHERE NOT l.duplicate) AS unique_leads,
               count(*) FILTER (WHERE NOT l.duplicate AND l.status = 'Won') AS won,
               COALESCE(sum(l.amount) FILTER (WHERE NOT l.duplicate AND l.status = 'Won'), 0) AS won_value,
-              COALESCE(sum(l.amount) FILTER (WHERE NOT l.duplicate AND l.status IN ('New', 'Quoted')), 0) AS open_value
+              COALESCE(sum(l.amount) FILTER (WHERE NOT l.duplicate AND l.status IN ('New', 'Quoted')), 0) AS open_value,
+              count(*) FILTER (WHERE NOT l.duplicate AND l.status IN ('New', 'Quoted')) AS open,
+              count(*) FILTER (WHERE NOT l.duplicate AND l.status = 'Lost') AS lost,
+              COALESCE(sum(l.amount) FILTER (WHERE NOT l.duplicate AND l.status = 'Lost'), 0) AS lost_value
        FROM leads l ${whereSql}`,
       values,
     ),
@@ -160,4 +170,56 @@ export async function updateLead(id, body) {
     ],
   );
   return getLead(id);
+}
+
+// Agency-only bulk import of dated rows from AVM's sheets. Each row is checked
+// like a typed lead; a row already on record (same day, number, name, status
+// and value) is skipped, so the same sheet can be imported twice safely.
+const importSchema = z.object({
+  leads: z
+    .array(baseSchema.extend({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD') }))
+    .min(1)
+    .max(500),
+});
+
+export async function importLeads(body) {
+  const { leads } = parseOrThrow(importSchema, body);
+  let added = 0;
+  let skipped = 0;
+  const failed = [];
+  for (const [i, raw] of leads.entries()) {
+    const { date, ...rest } = raw;
+    const lead = tidy(rest);
+    try {
+      await checkRules(lead);
+    } catch (err) {
+      failed.push({ row: i + 1, fields: err.fields ?? {}, message: err.message });
+      continue;
+    }
+    // Noon UAE time on the sheet's date.
+    const at = `${date}T12:00:00+04:00`;
+    const exists = await one(
+      `SELECT 1 FROM leads WHERE phone = $1 AND customer_name = $2 AND status = $3
+         AND amount IS NOT DISTINCT FROM $4 AND (created_at AT TIME ZONE 'Asia/Dubai')::date = $5::date`,
+      [lead.phone, lead.customer_name, lead.status, lead.amount, date],
+    );
+    if (exists) {
+      skipped++;
+      continue;
+    }
+    const quoted = lead.status === 'Quoted' || lead.status === 'Won';
+    const closed = lead.status === 'Won' || lead.status === 'Lost';
+    await query(
+      `INSERT INTO leads (customer_name, business_name, phone, service, source, campaign_id, status, amount,
+                          lost_reason, handled_by, note, channel, created_at, updated_at, quoted_at, closed_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $13,
+               CASE WHEN $14 THEN $13::timestamptz END, CASE WHEN $15 THEN $13::timestamptz END)`,
+      [
+        lead.customer_name, lead.business_name, lead.phone, lead.service, lead.source, lead.campaign_id, lead.status,
+        lead.amount, lead.lost_reason, lead.handled_by, lead.note, lead.channel, at, quoted, closed,
+      ],
+    );
+    added++;
+  }
+  return { added, skipped, failed };
 }

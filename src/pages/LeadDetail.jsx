@@ -1,3 +1,4 @@
+import { leadName } from '../../shared/constants.js';
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -168,7 +169,7 @@ export default function LeadDetail() {
             <StatusBadge status={lead.status} />
             <span className="text-sm text-muted-foreground">Logged {timeAgo(lead.created_at)}</span>
           </div>
-          <h1 className="font-display text-[2.5rem] leading-none md:text-5xl">{lead.customer_name}</h1>
+          <h1 className="font-display text-[2.5rem] leading-none md:text-5xl">{leadName(lead)}</h1>
           {lead.business_name && <p className="mt-2 text-lg text-muted-foreground">{lead.business_name}</p>}
         </div>
         {lead.amount > 0 && (
