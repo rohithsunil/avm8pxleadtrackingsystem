@@ -177,18 +177,37 @@ export async function updateLead(id, body) {
 // and value) is skipped, so the same sheet can be imported twice safely.
 const importSchema = z.object({
   leads: z
-    .array(baseSchema.extend({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD') }))
-    .min(1)
+    .array(baseSchema.extend({
+      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD'),
+      invoice_no: z.string().trim().max(60).nullable().default(null),
+    }))
     .max(500),
+  // Optional: first remove the leads with this status logged in this date
+  // range, so a corrected sheet replaces the earlier import instead of adding to it.
+  replace: z
+    .object({
+      from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      status: z.enum(STATUSES),
+    })
+    .optional(),
 });
 
 export async function importLeads(body) {
-  const { leads } = parseOrThrow(importSchema, body);
+  const { leads, replace } = parseOrThrow(importSchema, body);
+  let removed = 0;
+  if (replace) {
+    const rows = await query(
+      `DELETE FROM leads WHERE status = $1 AND (created_at AT TIME ZONE 'Asia/Dubai')::date BETWEEN $2 AND $3 RETURNING id`,
+      [replace.status, replace.from, replace.to],
+    );
+    removed = rows.length;
+  }
   let added = 0;
   let skipped = 0;
   const failed = [];
   for (const [i, raw] of leads.entries()) {
-    const { date, ...rest } = raw;
+    const { date, invoice_no: invoiceNo, ...rest } = raw;
     const lead = tidy(rest);
     try {
       await checkRules(lead);
@@ -211,15 +230,15 @@ export async function importLeads(body) {
     const closed = lead.status === 'Won' || lead.status === 'Lost';
     await query(
       `INSERT INTO leads (customer_name, business_name, phone, service, source, campaign_id, status, amount,
-                          lost_reason, handled_by, note, channel, created_at, updated_at, quoted_at, closed_at)
+                          lost_reason, handled_by, note, channel, created_at, updated_at, quoted_at, closed_at, invoice_no)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $13,
-               CASE WHEN $14 THEN $13::timestamptz END, CASE WHEN $15 THEN $13::timestamptz END)`,
+               CASE WHEN $14 THEN $13::timestamptz END, CASE WHEN $15 THEN $13::timestamptz END, $16)`,
       [
         lead.customer_name, lead.business_name, lead.phone, lead.service, lead.source, lead.campaign_id, lead.status,
-        lead.amount, lead.lost_reason, lead.handled_by, lead.note, lead.channel, at, quoted, closed,
+        lead.amount, lead.lost_reason, lead.handled_by, lead.note, lead.channel, at, quoted, closed, invoiceNo,
       ],
     );
     added++;
   }
-  return { added, skipped, failed };
+  return { removed, added, skipped, failed };
 }
